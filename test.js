@@ -2889,6 +2889,13 @@ assert.deepStrictEqual(
   assert.strictEqual(validateEnv({ H: { type: 'hex', length: 6 } }, { H: 'a1b2c3' }).H, 'a1b2c3');
   assert.throws(() => validateEnv({ H: { type: 'hex', length: 6 } }, { H: 'a1b2' }), /6 characters long/);
   assert.throws(() => validateEnv({ H: { type: 'hex', length: 6 } }, { H: 'a1b2c3d4' }), /6 characters long/);
+  // Issue #476: a length alone sizes the generated example, which then passes its rule.
+  {
+    const schema = { H: { type: 'hex', length: 64 } };
+    const ex = generateExample(schema);
+    assert.ok(ex.includes(`H=deadbeef${'0'.repeat(56)}\n`), ex);
+    assert.strictEqual(validateEnv(schema, parseEnvFile(ex)).H.length, 64);
+  }
   // A bad length option is a clear rule error, not a crash.
   assert.throws(() => validateEnv({ H: { type: 'hex', length: -1 } }, { H: 'a1' }), /"length" must be a non-negative integer/);
   assert.throws(() => validateEnv({ H: { type: 'hex', length: 2.5 } }, { H: 'a1' }), /"length" must be a non-negative integer/);

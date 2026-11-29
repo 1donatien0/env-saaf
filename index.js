@@ -3297,7 +3297,10 @@ function scalarPlaceholder(rule, stringGrowth) {
     : type === 'json' ? '{"key":"value"}' : type === 'base64' ? 'aGVsbG8=' : type === 'hex' ? 'deadbeef'
     : type === 'cron' ? '0 0 * * *'
     : 'your_value_here';
-  if (STRING_TYPES.has(type) && (rule.minLength !== undefined || rule.maxLength !== undefined)) {
+  // Issue #476: a hex `length` alone also bounds the example; it used to be
+  // applied only next to minLength / maxLength, so { length: 64 } got 'deadbeef'.
+  const hexLength = type === 'hex' && rule.length !== undefined;
+  if (STRING_TYPES.has(type) && (rule.minLength !== undefined || rule.maxLength !== undefined || hexLength)) {
     const limit = Math.min(MAX_STRING_EXAMPLE_LENGTH, placeholder.length + stringGrowth.remaining);
     const bounded = boundedStringPlaceholder(type, placeholder, rule, limit);
     stringGrowth.remaining -= Math.max(0, bounded.length - placeholder.length);
