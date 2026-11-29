@@ -2875,22 +2875,44 @@ function scanExcluder(patterns) {
   return (rel) => tests.some((test) => test(rel));
 }
 
+// Issue #553: short, platform-independent details for the usual reasons a
+// directory cannot be read; any other error keeps Node's own message.
+const SCAN_DIR_ERROR_DETAILS = {
+  ENOENT: 'directory not found',
+  ENOTDIR: 'expected a directory, found a file',
+  EACCES: 'permission denied',
+  EPERM: 'operation not permitted',
+};
+
+// Issue #553: below the root, a directory that is unreadable or vanished
+// mid-walk is skipped like a broken link; anything else stops the scan.
+const SCAN_SKIPPED_DIR_ERRORS = new Set(['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR']);
+
+function scanDirError(d, e) {
+  const detail = SCAN_DIR_ERROR_DETAILS[e.code];
+  return new Error(`env-saaf: cannot read directory at ${d}: ${detail ? `${e.code}: ${detail}` : e.message}`);
+}
+
 function listScanFiles(dir, options = {}) {
   const files = [];
   const excluded = scanExcluder(options.exclude);
   // A real path is walked once, so a symlinked package is included but a
   // symlink cycle cannot loop forever (issue #339).
   const visited = new Set();
-  const walk = (d) => {
-    let real;
+  const walk = (d, isRoot) => {
+    let entries;
     try {
-      real = fs.realpathSync(d);
-    } catch {
-      return;
+      const real = fs.realpathSync(d);
+      if (visited.has(real)) return;
+      visited.add(real);
+      entries = fs.readdirSync(d, { withFileTypes: true });
+    } catch (e) {
+      // Issue #553: the root is never skipped; a missing root used to scan
+      // as an empty project.
+      if (!isRoot && SCAN_SKIPPED_DIR_ERRORS.has(e.code)) return;
+      throw scanDirError(d, e);
     }
-    if (visited.has(real)) return;
-    visited.add(real);
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    for (const e of entries) {
       if (SCAN_SKIP_DIRECTORIES.has(e.name) || e.name.startsWith('.git')) continue;
       const p = path.join(d, e.name);
       if (excluded(path.relative(dir, p))) continue;
@@ -2902,11 +2924,11 @@ function listScanFiles(dir, options = {}) {
           continue;   // a broken link is not an error for the scan
         }
       }
-      if (isDirectory) walk(p);
+      if (isDirectory) walk(p, false);
       else if (SCAN_EXTENSIONS.test(e.name)) files.push(p);
     }
   };
-  walk(dir);
+  walk(dir, true);
   return files;
 }
 

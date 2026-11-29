@@ -8,6 +8,8 @@
 
 - Fixed: `loadEnv` and `loadEnvAsync` validate the base environment when the default `.env` is absent or the file list is empty (fixes #545).
 
+- Fixed: `scanDir` and `scanDirLocations` throw `env-saaf: cannot read directory at <path>: <reason>` for a root they cannot read (missing, a file, permission denied) instead of returning `[]` or a raw Node error; an unreadable or vanished folder below the root is skipped like a broken link (fixes #553).
+
 ## 1.9.0 — 2026-11-29
 
 - Added: `cron` type — validates five-field schedule expressions (`minute hour day-of-month month day-of-week`) with `*`, ranges, lists, steps and month/day-of-week names, plus the `@yearly` / `@monthly` / `@weekly` / `@daily` / `@hourly` macros. A bad expression is rejected with an error naming the offending field, so a typo'd schedule fails at boot instead of silently never running. The value is returned unchanged; `generateExample` suggests `0 0 * * *` and `toJsonSchema` emits a plain string (fixes #472).
