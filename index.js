@@ -3231,6 +3231,9 @@ function boundedStringPlaceholder(type, example, rule, limit) {
     case 'string': return resizeExample(example, length);
     case 'hex': return resizeExample(example, length, '0');
     case 'base64': return 'A'.repeat(length);
+    // The signature is never verified, so it can grow with base64url 'A's; the
+    // header and payload stay the same JSON objects. A shorter JWT is not made.
+    case 'jwt': return length > example.length ? example + 'A'.repeat(length - example.length) : example;
     case 'host': return boundedHostPlaceholder(example, length);
     case 'email': {
       const at = example.indexOf('@');
