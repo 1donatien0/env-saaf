@@ -2884,6 +2884,10 @@ const SCAN_DIR_ERROR_DETAILS = {
   EPERM: 'operation not permitted',
 };
 
+// Issue #553: below the root, a directory that is unreadable or vanished
+// mid-walk is skipped like a broken link; anything else stops the scan.
+const SCAN_SKIPPED_DIR_ERRORS = new Set(['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR']);
+
 function scanDirError(d, e) {
   const detail = SCAN_DIR_ERROR_DETAILS[e.code];
   return new Error(`env-saaf: cannot read directory at ${d}: ${detail ? `${e.code}: ${detail}` : e.message}`);
@@ -2896,22 +2900,17 @@ function listScanFiles(dir, options = {}) {
   // symlink cycle cannot loop forever (issue #339).
   const visited = new Set();
   const walk = (d, isRoot) => {
-    let real;
-    try {
-      real = fs.realpathSync(d);
-    } catch (e) {
-      // Issue #553: a missing root used to scan as an empty project.
-      if (isRoot) throw scanDirError(dir, e);
-      return;
-    }
-    if (visited.has(real)) return;
-    visited.add(real);
     let entries;
     try {
+      const real = fs.realpathSync(d);
+      if (visited.has(real)) return;
+      visited.add(real);
       entries = fs.readdirSync(d, { withFileTypes: true });
     } catch (e) {
-      if (isRoot) throw scanDirError(dir, e);
-      throw e;
+      // Issue #553: the root is never skipped; a missing root used to scan
+      // as an empty project.
+      if (!isRoot && SCAN_SKIPPED_DIR_ERRORS.has(e.code)) return;
+      throw scanDirError(d, e);
     }
     for (const e of entries) {
       if (SCAN_SKIP_DIRECTORIES.has(e.name) || e.name.startsWith('.git')) continue;
