@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: `generateExample` sizes a `hex` example from `length` alone (`{ type: 'hex', length: 64 }` used to get `deadbeef` and fail its own rule), and grows the `jwt` example's signature to a `minLength` longer than the token.
+
+- Tests: `test-example-roundtrip.js`, part of `npm test`, checks that `generateExample` output passes its own schema for every type of the README table and the options behind past bugs (`choices`, bounds, lengths, `pattern`, `protocols`, arrays, groups, `conflictsWith`). The `file` type is the documented exception: its `./config.json` example is not created (fixes #476).
+
 - Fixed: `loadEnv` and `loadEnvAsync` validate the base environment when the default `.env` is absent or the file list is empty (fixes #545).
 
 ## 1.9.0 — 2026-11-29

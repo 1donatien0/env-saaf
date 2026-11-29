@@ -2889,6 +2889,13 @@ assert.deepStrictEqual(
   assert.strictEqual(validateEnv({ H: { type: 'hex', length: 6 } }, { H: 'a1b2c3' }).H, 'a1b2c3');
   assert.throws(() => validateEnv({ H: { type: 'hex', length: 6 } }, { H: 'a1b2' }), /6 characters long/);
   assert.throws(() => validateEnv({ H: { type: 'hex', length: 6 } }, { H: 'a1b2c3d4' }), /6 characters long/);
+  // Issue #476: a length alone sizes the generated example, which then passes its rule.
+  {
+    const schema = { H: { type: 'hex', length: 64 } };
+    const ex = generateExample(schema);
+    assert.ok(ex.includes(`H=deadbeef${'0'.repeat(56)}\n`), ex);
+    assert.strictEqual(validateEnv(schema, parseEnvFile(ex)).H.length, 64);
+  }
   // A bad length option is a clear rule error, not a crash.
   assert.throws(() => validateEnv({ H: { type: 'hex', length: -1 } }, { H: 'a1' }), /"length" must be a non-negative integer/);
   assert.throws(() => validateEnv({ H: { type: 'hex', length: 2.5 } }, { H: 'a1' }), /"length" must be a non-negative integer/);
@@ -2940,6 +2947,15 @@ assert.deepStrictEqual(
   const ex = generateExample({ T: { type: 'jwt' } });
   assert.ok(ex.includes(`T=${TOKEN}`), ex);
   assert.strictEqual(validateEnv({ T: { type: 'jwt' } }, parseEnvFile(ex)).T, TOKEN);
+  // Issue #476: a minLength longer than the token grows the signature with 'A's;
+  // the header and payload are unchanged, so the example still validates.
+  {
+    const schema = { T: { type: 'jwt', minLength: 500 } };
+    const long = parseEnvFile(generateExample(schema)).T;
+    assert.strictEqual(long.length, 500);
+    assert.ok(long.startsWith(TOKEN) && /^A+$/.test(long.slice(TOKEN.length)), long);
+    assert.strictEqual(validateEnv(schema, { T: long }).T, long);
+  }
   assert.deepStrictEqual(toJsonSchema({ T: { type: 'jwt' } }).properties.T,
     { type: 'string', pattern: '^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$' });
   // Arrays of tokens coerce each item.
