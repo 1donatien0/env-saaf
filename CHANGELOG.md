@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `check --fix` now also appends schema keys that are missing from `.env.example`, using the same `generateExample` placeholder for the key's rule (secret-named keys get a synthetic placeholder, never a real value). A key both used in code and declared in the schema is fixed once, and a re-run of `check` afterwards passes (fixes #469).
+
 - Tests: `test-validate-fuzz` no longer crashes on `main` — step 5 forces `choices: ['allowed_only']` onto a generated rule, which is an invalid schema since #519 when that rule already carries a `default`. The default is now dropped when the choices are forced, so `npm test` runs through (fixes #541).
 
 - Fixed: `generateExample` now emits a placeholder that satisfies common `pattern` shapes (anchored literal alternation, character classes and escapes with a count, and anchored prefixes such as `^prod-`), including combinations like `^[A-Z]{2}\d{2}$`. Lookarounds, backreferences and other unsupported syntax keep today's generic placeholder plus the pattern comment (fixes #467).
