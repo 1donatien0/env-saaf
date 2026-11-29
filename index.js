@@ -1888,9 +1888,9 @@ function validateEnv(schema, env = process.env, options = {}) {
  * Any other options are passed through to validateEnv (e.g. { strict: true }).
  * An explicitly passed single `path` that does not exist always throws, naming
  * the path (a typo'd path must not boot the app silently). The implicit
- * default `.env` and list forms (`paths: [...]` or `path` as an array) skip
- * missing files; with a list the missing-file rule throws only when NO file is
- * found and every schema key is optional (has a default or is not required).
+ * default `.env` and empty file lists validate the base env even without a file.
+ * Non-empty list forms skip missing entries, but error when no file is found
+ * and the schema has a required variable without a default.
  */
 function loadEnv(schema, options = {}) {
   const loader = loadEnvSteps(schema, options);
@@ -2001,7 +2001,7 @@ function* loadEnvSteps(schema, options) {
   // before the ambient merge below, so a single file expands as it always has.
   const expanded = expandEnvValues(stackRaw, stackQuoteOf, (key) => stackLineOf[key], (key) => fileSources[key]);
   for (const key of Object.keys(expanded)) fileEnv[key] = expanded[key];
-  if (!foundAny) {
+  if (!foundAny && fileList.length > 0 && (pathOpt !== undefined || pathsOpt !== undefined)) {
     // Issue #228: count required rules across groups too, under their full
     // env names, so a required DB_HOST is not missed when no file was found.
     const { flat } = flattenSchema(schema);

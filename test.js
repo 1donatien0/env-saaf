@@ -1409,6 +1409,40 @@ assert.ok(!ex.includes('sk_live'));
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// Issue #545: the implicit .env and empty file lists can use only the supplied env.
+{
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-saaf-no-file-'));
+  const script = String.raw`
+    const assert = require('node:assert');
+    const { EnvSaafError, loadEnv, loadEnvAsync } = require(${JSON.stringify(require.resolve('./index'))});
+    const schema = { A: { type: 'string', required: true } };
+    const env = { A: 'synthetic' };
+    const required = { name: 'EnvSaafError', message: /A:.*required|A:.*missing/ };
+    (async () => {
+      for (const files of [{}, { paths: [] }, { path: [] }]) {
+        assert.deepStrictEqual(loadEnv(schema, { ...files, env }), env);
+        assert.deepStrictEqual(await loadEnvAsync(schema, { ...files, env }), env);
+        assert.throws(() => loadEnv(schema, { ...files, env: {} }), required);
+        await assert.rejects(loadEnvAsync(schema, { ...files, env: {} }), required);
+      }
+      const paths = ['.env.missing'];
+      const missing = /file not found: \.env\.missing/;
+      assert.throws(() => loadEnv(schema, { paths, env }), missing);
+      await assert.rejects(loadEnvAsync(schema, { paths, env }), missing);
+    })().catch((error) => { console.error(error); process.exitCode = 1; });
+  `;
+  try {
+    const result = spawnSync(process.execPath, ['-e', script], { cwd: dir, encoding: 'utf8', timeout: 10000 });
+    assert.strictEqual(result.status, 0, result.stderr || String(result.error));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Issue #157: loadEnv names the path when a file exists but cannot be read —
 // a directory (EISDIR) or a permission-denied file (EACCES) — instead of
 // leaking the raw Node error. Missing files keep their behaviour above.
