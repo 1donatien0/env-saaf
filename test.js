@@ -1272,6 +1272,64 @@ assert.ok(!ex.includes('sk_live'));
   }
 }
 
+// Issue #553: scanDir and scanDirLocations name the root they cannot read,
+// with the path as passed, instead of returning [] for a missing directory or
+// leaking a raw ENOTDIR for a file. The error is a plain Error with no code.
+{
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { scanDir, scanDirLocations } = require('./index');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-saaf-scan-root-'));
+  const plain = (message) => (err) => {
+    assert.strictEqual(err.constructor, Error);
+    assert.strictEqual(err.code, undefined);
+    assert.strictEqual(err.message, message);
+    return true;
+  };
+  const rejects = (root, detail) => {
+    const message = `env-saaf: cannot read directory at ${root}: ${detail}`;
+    assert.throws(() => scanDir(root), plain(message));
+    assert.throws(() => scanDirLocations(root), plain(message));
+  };
+  try {
+    const file = path.join(dir, 'app.js');
+    fs.writeFileSync(file, 'process.env.PORT;\n');
+    const missing = path.join(dir, 'srcc');
+    rejects(missing, 'ENOENT: directory not found');
+    rejects(path.relative(process.cwd(), missing), 'ENOENT: directory not found');
+    rejects('', 'ENOENT: directory not found');
+    rejects(file, 'ENOTDIR: expected a directory, found a file');
+    // The root that does exist still scans.
+    assert.deepStrictEqual(scanDir(dir), ['PORT']);
+    if (process.platform !== 'win32' && process.getuid() !== 0) {
+      const locked = path.join(dir, 'locked');
+      fs.mkdirSync(locked);
+      fs.chmodSync(locked, 0o000);
+      try {
+        rejects(locked, 'EACCES: permission denied');
+      } finally {
+        fs.chmodSync(locked, 0o700);
+      }
+    }
+    // Any other code keeps Node's own message.
+    const realReaddir = fs.readdirSync;
+    fs.readdirSync = (d, opts) => {
+      if (path.resolve(d) === path.resolve(dir)) {
+        throw Object.assign(new Error(`EIO: i/o error, scandir '${d}'`), { code: 'EIO' });
+      }
+      return realReaddir(d, opts);
+    };
+    try {
+      rejects(dir, `EIO: i/o error, scandir '${dir}'`);
+    } finally {
+      fs.readdirSync = realReaddir;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // Issue #235: scanDir also scans single-file components (.vue/.svelte/.astro)
 {
   const fs = require('node:fs');
