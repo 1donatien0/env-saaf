@@ -14,6 +14,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { parseEnvFile, validateEnv } = require('./index');
 
 const CLI = path.join(__dirname, 'cli.js');
 
@@ -332,7 +333,7 @@ try {
     const text = run(['print', dir, '--schema', 'env.schema.js'], dir);
     assert.strictEqual(text.status, 0, text.stderr);
     assert.match(text.stdout, /^DATABASE_URL=postgres:\/\/user:\*\*\*@localhost:5432\/mydb$/m);
-    assert.match(text.stdout, /^REPLICAS=\["mysql:\/\/ro:\*\*\*@db1:3306\/app","mysql:\/\/ro:\*\*\*@db2:3306\/app"\]$/m);
+    assert.match(text.stdout, /^REPLICAS=mysql:\/\/ro:\*\*\*@db1:3306\/app,mysql:\/\/ro:\*\*\*@db2:3306\/app$/m);
     // No password: the URL prints exactly as before, as does a non-URL value.
     assert.match(text.stdout, /^NAME=a:b@c$/m);
     for (const secret of ['pass@', 'pw1', 'pw2']) {
@@ -349,6 +350,93 @@ try {
     // --reveal still prints the real values.
     const revealed = run(['print', dir, '--schema', 'env.schema.js', '--json', '--reveal'], dir);
     assert.strictEqual(JSON.parse(revealed.stdout).REPLICAS[0], 'mysql://ro:pw1@db1:3306/app');
+    const revealedText = run(['print', dir, '--schema', 'env.schema.js', '--reveal'], dir);
+    assert.strictEqual(revealedText.status, 0, revealedText.stderr);
+    assert.match(revealedText.stdout, /^REPLICAS=mysql:\/\/ro:pw1@db1:3306\/app,mysql:\/\/ro:pw2@db2:3306\/app$/m);
+  }
+
+  // --- print: array rules use env syntax; JSON values keep JSON syntax (#529) ---
+  {
+    const input = [
+      'NAMES=alpha,beta', 'COUNTS=1,2', 'FLAGS=true,false',
+      'DATES=2026-01-01,2026-02-01', 'DELAYS=1s,2m',
+      'DATA={"n":1}|false|"word"|[2]|null',
+      'APP_CACHE_NODES=alpha,beta|gamma',
+      'PAYLOAD=[1,"two"]', 'CONFIG={"ok":true}',
+      'WHEN=2026-03-01', 'ENABLED=false', 'PORT=3000', 'NAME=demo', '',
+    ].join('\n');
+    const dir = mkProject({
+      '.env': input,
+      'env.schema.js': `module.exports = {
+        NAMES: { type: 'array' },
+        COUNTS: { type: 'array', of: 'int' },
+        FLAGS: { type: 'array', of: 'boolean' },
+        DATES: { type: 'array', of: 'date' },
+        DELAYS: { type: 'array', of: 'duration' },
+        DATA: { type: 'array', of: 'json', separator: '|' },
+        APP: { prefix: 'APP_', schema: {
+          CACHE: { prefix: 'CACHE_', schema: {
+            NODES: { type: 'array', separator: '|' },
+          } },
+        } },
+        SINGLE: { type: 'array', default: ['one'] },
+        EMPTY: { type: 'array', default: [] },
+        PAYLOAD: { type: 'json' }, CONFIG: { type: 'json' },
+        WHEN: { type: 'date' }, ENABLED: { type: 'boolean' },
+        PORT: { type: 'port' }, NAME: { type: 'string' },
+      };\n`,
+    });
+    const text = run(['print', dir, '--schema', 'env.schema.js'], dir);
+    assert.strictEqual(text.status, 0, text.stderr);
+    assert.strictEqual(text.stdout, [
+      'NAMES=alpha,beta', 'COUNTS=1,2', 'FLAGS=true,false',
+      'DATES=2026-01-01T00:00:00.000Z,2026-02-01T00:00:00.000Z',
+      'DELAYS=1000,120000', 'DATA={"n":1}|false|"word"|[2]|null',
+      'APP_CACHE_NODES=alpha,beta|gamma', 'SINGLE=one', 'EMPTY=',
+      'PAYLOAD=[1,"two"]', 'CONFIG={"ok":true}',
+      'WHEN=2026-03-01T00:00:00.000Z', 'ENABLED=false', 'PORT=3000', 'NAME=demo', '',
+    ].join('\n'));
+    const schema = require(path.join(dir, 'env.schema.js'));
+    const expected = validateEnv(schema, parseEnvFile(input));
+    assert.deepStrictEqual(validateEnv(schema, parseEnvFile(text.stdout)), expected);
+    const json = run(['print', dir, '--schema', 'env.schema.js', '--json'], dir);
+    assert.strictEqual(json.status, 0, json.stderr);
+    assert.deepStrictEqual(JSON.parse(json.stdout), JSON.parse(JSON.stringify(expected)));
+  }
+
+  // --- print: whole-array redaction stays intact in either format (#529) ---
+  {
+    const dir = mkProject({
+      '.env': 'HIDDEN=alpha,beta\nAPI_KEY=12,34\n',
+      'env.schema.js': `module.exports = {
+        HIDDEN: { type: 'array', sensitive: true },
+        API_KEY: { type: 'array', of: 'int' },
+      };\n`,
+    });
+    const text = run(['print', dir, '--schema', 'env.schema.js'], dir);
+    assert.strictEqual(text.status, 0, text.stderr);
+    assert.strictEqual(text.stdout, 'HIDDEN=[REDACTED]\nAPI_KEY=[REDACTED]\n');
+    const json = run(['print', dir, '--schema', 'env.schema.js', '--json'], dir);
+    assert.strictEqual(json.status, 0, json.stderr);
+    assert.deepStrictEqual(JSON.parse(json.stdout), { HIDDEN: '[REDACTED]', API_KEY: '[REDACTED]' });
+    const revealed = run(['print', dir, '--schema', 'env.schema.js', '--reveal'], dir);
+    assert.strictEqual(revealed.status, 0, revealed.stderr);
+    assert.strictEqual(revealed.stdout, 'HIDDEN=alpha,beta\nAPI_KEY=12,34\n');
+  }
+
+  // --- print: bigint items and separator-containing defaults stay literal (#529) ---
+  {
+    const dir = mkProject({
+      '.env': '',
+      'env.schema.js': `module.exports = {
+        IDS: { type: 'array', of: 'bigint', default: [9007199254740993n, -9007199254740993n] },
+        VALUES: { type: 'array', default: ['a,b', 'c'] },
+      };\n`,
+    });
+    const text = run(['print', dir, '--schema', 'env.schema.js'], dir);
+    assert.strictEqual(text.status, 0, text.stderr);
+    // Escaping items that contain the separator is deferred to #468.
+    assert.strictEqual(text.stdout, 'IDS=9007199254740993,-9007199254740993\nVALUES=a,b,c\n');
   }
 
   // --- unknown command prints usage and exits 2 -------------------------------

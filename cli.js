@@ -949,6 +949,12 @@ function maskBySchema(schema, values, prefix = '') {
   return out;
 }
 
+function formatPrintValue(value) {
+  return value instanceof Date ? value.toISOString()
+    : value !== null && typeof value === 'object' ? JSON.stringify(value)
+      : String(value);
+}
+
 function printEffective(schema, values, prefix = '', lines = []) {
   for (const [key, rule] of Object.entries(schema)) {
     if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
@@ -956,9 +962,12 @@ function printEffective(schema, values, prefix = '', lines = []) {
       printEffective(rule.schema, values[key], prefix + rule.prefix, lines);
     } else {
       const value = values[key];
-      const shown = value instanceof Date ? value.toISOString()
-        : value !== null && typeof value === 'object' ? JSON.stringify(value)
-          : String(value);
+      // Only array rules use delimited env syntax; a json rule may also
+      // contain an array, and masked arrays are already redacted strings.
+      const shown = rule.type === 'array' && Array.isArray(value)
+        ? value.map(item => rule.of === 'json' ? JSON.stringify(item) : formatPrintValue(item))
+          .join(rule.separator ?? ',')
+        : formatPrintValue(value);
       lines.push(`${prefix}${key}=${shown}`);
     }
   }

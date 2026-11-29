@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `print` text output renders `array` rules as delimited `.env` values (commas by default, or the rule's `separator`) instead of JSON arrays, including URL items after password redaction. Dates remain ISO strings, JSON values keep JSON syntax, and `--json` output and whole-array masking are unchanged (fixes #529).
+
 - Added: `init --from-example` now infers `jwt` for JWT-shaped sample values (three base64url segments whose header and payload decode to JSON objects), like it already does for `url` — a truncated or mangled token still infers as `string` (fixes #493).
 
 - Fixed: `print` now also redacts the password of each item in an `array` of URL values, in text and `--json` output — completing the #505 fix, whose scalar case landed in #514 (thanks @swetajha3). The redaction helper's indentation is fixed too (fixes #505).
