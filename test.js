@@ -8386,7 +8386,8 @@ assert.deepStrictEqual(scanCode("const env = process.env; env['DB.PORT']; env[`M
   assert.deepStrictEqual(formatted.details, [{ key: 'PORT', message: 'missing required variable' }]);
 }
 
-// Issue #293: pattern annotations compose without changing example values.
+// Issue #293: pattern annotations still appear on the comment line.
+// Issue #467: supported shapes now also get a matching value (choices still win).
 {
   const schema = {
     S: { type: 'string', pattern: /^[A-Z]+$/ },
@@ -8399,17 +8400,61 @@ assert.deepStrictEqual(scanCode("const env = process.env; env['DB.PORT']; env[`M
     } },
   };
   const example = generateExample(schema);
-  assert.ok(example.includes('# type: string, pattern: /^[A-Z]+$/\nS=your_value_here\n'));
+  assert.ok(example.includes('# type: string, pattern: /^[A-Z]+$/\nS=AAA\n'));
   assert.ok(example.includes('# type: string, required, one of: YES|NO, pattern: /^[A-Z]+$/i\nMODE=YES\n'));
-  assert.ok(example.includes('# type: string, pattern: /^code_\\d+$/\nAPP_CODE=your_value_here\n'));
-  assert.ok(example.includes('# type: string, pattern: ^[a-z]+$\nSTR=your_value_here\n'));
+  assert.ok(example.includes('# type: string, pattern: /^code_\\d+$/\nAPP_CODE=code_000\n'));
+  assert.ok(example.includes('# type: string, pattern: ^[a-z]+$\nSTR=aaa\n'));
   assert.ok(example.includes('# type: string, pattern: \nEMPTY=your_value_here\n'));
-  assert.ok(example.includes('# type: string, pattern: ^item_[0-9]+$\nAPP_STRCODE=your_value_here\n'));
+  assert.ok(example.includes('# type: string, pattern: ^item_[0-9]+$\nAPP_STRCODE=item_000\n'));
   const plain = { S: { type: 'string' }, STR: { type: 'string' }, EMPTY: { type: 'string' }, MODE: { type: 'string', required: true, choices: ['YES', 'NO'] },
     GROUP: { prefix: 'APP_', schema: { CODE: { type: 'string' }, STRCODE: { type: 'string' } } } };
-  const values = text => text.split('\n').filter(line => line && !line.startsWith('#'));
-  assert.deepStrictEqual(values(example), values(generateExample(plain)));
   assert.ok(!generateExample(plain).includes('pattern:'));
+}
+
+// Issue #467: generateExample placeholders for simple patterns round-trip
+// through parseEnvFile + validateEnv. Unsupported patterns keep the generic
+// placeholder (and the #293 comment).
+{
+  const schema = {
+    YEAR: { type: 'string', pattern: '^\\d{4}$', required: true },
+    MODE: { type: 'string', pattern: '^(dev|prod)$' },
+    CODE: { type: 'string', pattern: /^[A-Z]{2}\d{2}$/ },
+    PREFIX: { type: 'string', pattern: /^prod-/ },
+    LETTERS: { type: 'string', pattern: /^[A-Z]{3}$/ },
+    LOWER: { type: 'string', pattern: /^[a-z]+$/ },
+    TOKEN: { type: 'string', pattern: /^sk-[A-Za-z0-9]{8,}$/, required: true },
+    SERIAL: { type: 'string', pattern: /^[A-Z]{3}-\d{4}$/ },
+    LOOKAHEAD: { type: 'string', pattern: /^(?=dev|prod).*$/ },
+    BACKREF: { type: 'string', pattern: /^(a)b\1$/ },
+  };
+  const example = generateExample(schema);
+  const env = parseEnvFile(example);
+  assert.strictEqual(env.YEAR, '0000');
+  assert.strictEqual(env.MODE, 'dev');
+  assert.strictEqual(env.CODE, 'AA00');
+  assert.strictEqual(env.PREFIX, 'prod-');
+  assert.strictEqual(env.LETTERS, 'AAA');
+  assert.strictEqual(env.LOWER, 'aaa');
+  assert.strictEqual(env.TOKEN, 'sk-AAAAAAAA');
+  assert.strictEqual(env.SERIAL, 'AAA-0000');
+  assert.strictEqual(env.LOOKAHEAD, 'your_value_here');
+  assert.strictEqual(env.BACKREF, 'your_value_here');
+  assert.ok(example.includes('pattern: /^(?=dev|prod).*$/'));
+  assert.ok(example.includes('pattern: /^(a)b\\1$/'));
+  const supported = {
+    YEAR: schema.YEAR, MODE: schema.MODE, CODE: schema.CODE, PREFIX: schema.PREFIX,
+    LETTERS: schema.LETTERS, LOWER: schema.LOWER, TOKEN: schema.TOKEN, SERIAL: schema.SERIAL,
+  };
+  const validated = validateEnv(supported, env);
+  assert.strictEqual(validated.YEAR, '0000');
+  assert.strictEqual(validated.MODE, 'dev');
+  assert.strictEqual(validated.CODE, 'AA00');
+  assert.strictEqual(validated.PREFIX, 'prod-');
+  assert.strictEqual(validated.TOKEN, 'sk-AAAAAAAA');
+  // #467 + length: /^Z+$/ with minLength 20 pads with Z, not x.
+  const padded = parseEnvFile(generateExample({ VALUE: { type: 'string', pattern: /^Z+$/, minLength: 20 } }));
+  assert.strictEqual(padded.VALUE, 'Z'.repeat(20));
+  assert.strictEqual(validateEnv({ VALUE: { type: 'string', pattern: /^Z+$/, minLength: 20 } }, padded).VALUE, 'Z'.repeat(20));
 }
 
 // Issue #359: CLI `scan --stdin` scans piped code through scanCode.
