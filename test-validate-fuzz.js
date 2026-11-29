@@ -475,7 +475,13 @@ for (const seed of SEEDS) {
     }
 
     // 5. Invalid value names the key, matches { throwOnError: false }, and never leaks a sensitive raw value.
-    const { default: _omittedDefault, ...ruleWithoutDefault } = rule;
+    // Issue #541: forcing `choices: ['allowed_only']` onto a rule that already
+    // carries a `default` makes an invalid schema since #519 (a default must
+    // be in `choices`), so `validateEnv` throws "Invalid schema" even with
+    // `throwOnError: false` and this step crashes instead of checking the
+    // sensitive-error path. Drop the default when the choices are forced —
+    // it is not part of what this step tests.
+    const { default: _forcedOutDefault, ...ruleWithoutDefault } = rule;
     const checkRule = badRaw !== null
       ? { ...rule, sensitive: true }
       : { ...ruleWithoutDefault, choices: ['allowed_only'], sensitive: true };
