@@ -89,6 +89,7 @@ const TYPE_EXAMPLES = {
   file: './config.json',
   duration: '500ms, 30s, 15m, 2h, 1d, 1w, 1h30m',
   host: 'db.internal, localhost, 10.0.0.5',
+  cron: '0 0 * * *',
   array: 'a,b,c',
 };
 
@@ -98,7 +99,7 @@ const KNOWN_TYPES = new Set(Object.keys(TYPE_EXAMPLES));
 // (`pattern`, `minLength`, `maxLength`) are rejected up front on any other
 // type so they cannot sit silently ignored as dead config (issue #211).
 const STRING_TYPES = new Set([
-  'string', 'email', 'url', 'file', 'uuid', 'jwt', 'hex', 'ipv4', 'ipv6', 'semver', 'base64', 'host',
+  'string', 'email', 'url', 'file', 'uuid', 'jwt', 'hex', 'ipv4', 'ipv6', 'semver', 'base64', 'host', 'cron',
 ]);
 const KNOWN_RULE_OPTIONS = new Set([
   'type',
@@ -816,6 +817,57 @@ const BASE64_RE = new RegExp(
 
 const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 
+// Cron expressions (issue #472): five space-separated fields (minute hour
+// day-of-month month day-of-week) or one of the @yearly/@monthly/@weekly/
+// @daily/@hourly macros. Each field accepts `*`, single values, ranges,
+// lists and steps; month and day-of-week also accept JAN–DEC / SUN–SAT
+// names (either case). Returns null when the expression is valid, otherwise
+// a short description of the first problem found, naming the field.
+const CRON_MACROS = new Set(['@yearly', '@monthly', '@weekly', '@daily', '@hourly']);
+const CRON_FIELDS = [
+  { name: 'minute', min: 0, max: 59 },
+  { name: 'hour', min: 0, max: 23 },
+  { name: 'day-of-month', min: 1, max: 31 },
+  { name: 'month', min: 1, max: 12, names: { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 } },
+  { name: 'day-of-week', min: 0, max: 7, names: { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 } },
+];
+
+function cronProblem(value) {
+  const s = String(value).trim();
+  if (CRON_MACROS.has(s)) return null;
+  const fields = s.split(/\s+/);
+  if (fields.length !== 5) return `expected 5 fields (minute hour day-of-month month day-of-week), got ${fields.length}`;
+  for (let i = 0; i < fields.length; i++) {
+    const field = CRON_FIELDS[i];
+    const label = `field ${i + 1} (${field.name})`;
+    // A field is a comma-separated list; each item is `*`, a value, a range
+    // (`a-b`), a step (`*/n`, `a/n`, `a-b/n`), or a combination of those.
+    for (const item of fields[i].split(',')) {
+      if (item === '') return `${label} is empty`;
+      const parts = item.split('/');
+      if (parts.length > 2) return `${label} has more than one '/'`;
+      if (parts.length === 2) {
+        if (!/^\d+$/.test(parts[1]) || Number(parts[1]) === 0) return `${label} has an invalid step "${parts[1]}"`;
+      }
+      const bounds = parts[0] === '*' ? [] : parts[0].split('-');
+      if (bounds.length > 2) return `${label} has an invalid range "${parts[0]}"`;
+      const numbers = [];
+      for (const part of bounds) {
+        if (part === '') return `${label} is empty`;
+        if (part === '*') return `${label} has an invalid value "*" (use a plain "*" for the whole field)`;
+        const named = field.names ? field.names[part.toUpperCase()] : undefined;
+        if (named !== undefined) { numbers.push(named); continue; }
+        if (!/^\d+$/.test(part)) return `${label} has an invalid value "${part}"`;
+        const n = Number(part);
+        if (n < field.min || n > field.max) return `${label} is out of range (${field.min}–${field.max})`;
+        numbers.push(n);
+      }
+      if (numbers.length === 2 && numbers[0] > numbers[1]) return `${label} range "${parts[0]}" is reversed`;
+    }
+  }
+  return null;
+}
+
 function coerce(key, raw, type, trim = true, protocols, sensitive = false, of = 'string', separator = ',', skipEmpty = false) {
   // trim: false (issue #84) keeps the raw value exactly as provided — for
   // values where the whitespace IS the value (a password with a significant
@@ -1039,6 +1091,16 @@ function coerce(key, raw, type, trim = true, protocols, sensitive = false, of = 
       const s = String(v);
       if (!SEMVER_RE.test(s)) {
         throw new Error(`${key}: expected a valid semantic version (e.g. ${TYPE_EXAMPLES.semver}), got "${shown}"`);
+      }
+      return s;
+    }
+    case 'cron': {
+      // A schedule expression: five fields or one of the @macros. The value
+      // is returned unchanged, so the scheduler sees exactly what was set.
+      const s = String(v);
+      const problem = cronProblem(s);
+      if (problem !== null) {
+        throw new Error(`${key}: expected a valid cron expression (e.g. ${TYPE_EXAMPLES.cron}), got "${shown}"; ${problem}`);
       }
       return s;
     }
@@ -2972,6 +3034,7 @@ const ARRAY_ITEM_EXAMPLES = {
   date: ['2026-01-31', '2026-06-30', '2026-12-31'],
   duration: ['500ms', '30s', '15m'],
   host: ['localhost', 'db.internal', '10.0.0.5'],
+  cron: ['0 0 * * *', '30 9 * * MON-FRI', '0 0 1 * *'],
   json: ['{"a":1}', '{"b":2}', '{"c":3}'],
   file: ['./a.json', './b.json', './c.json'],
 };
@@ -3232,6 +3295,7 @@ function scalarPlaceholder(rule, stringGrowth) {
     : type === 'jwt' ? TYPE_EXAMPLES.jwt
     : type === 'number' ? '3.14' : type === 'int' ? '42' : type === 'bigint' ? '9007199254740993' : type === 'boolean' ? 'true'
     : type === 'json' ? '{"key":"value"}' : type === 'base64' ? 'aGVsbG8=' : type === 'hex' ? 'deadbeef'
+    : type === 'cron' ? '0 0 * * *'
     : 'your_value_here';
   if (STRING_TYPES.has(type) && (rule.minLength !== undefined || rule.maxLength !== undefined)) {
     const limit = Math.min(MAX_STRING_EXAMPLE_LENGTH, placeholder.length + stringGrowth.remaining);
@@ -3598,6 +3662,9 @@ function jsonSchemaForScalar(type, protocols) {
     case 'hex': return { type: 'string', pattern: '^[0-9a-fA-F]+$' };
     case 'semver': return { type: 'string', pattern: SEMVER_RE.source };
     case 'base64': return { type: 'string', pattern: BASE64_RE.source };
+    // Issue #472: a faithful pattern for cron is impractical, so the type is
+    // a plain string here; the real validation lives in `validateEnv`.
+    case 'cron': return { type: 'string' };
     case 'url': {
       const property = { type: 'string', format: 'uri' };
       if (protocols) {

@@ -2959,6 +2959,48 @@ assert.deepStrictEqual(
   assert.throws(() => validateEnv({ IP: { type: 'ipv4', minLength: 20 } }, { IP: '1.2.3.4' }), /at least 20 characters/);
 }
 
+// Issue #472: 'cron' type — five-field schedule expressions and @macros.
+// The value is returned unchanged, so the scheduler sees exactly what was set.
+{
+  for (const good of [
+    '0 0 * * *', '*/15 9-17 * * MON-FRI', '0 0 1 JAN *', '0 0 1 jan *',
+    '30 4 1,15 * *', '0 0 * * 0', '0 0 * * 7', '0 12 * * mon-fri',
+    '5 4 * * sun', '@yearly', '@monthly', '@weekly', '@daily', '@hourly',
+  ]) {
+    assert.strictEqual(validateEnv({ C: { type: 'cron' } }, { C: good }).C, good);
+  }
+  // Each bad value names the offending field in the error.
+  for (const [bad, field] of [
+    ['0 25 * * *', 'field 2 \\(hour\\)'],
+    ['61 * * * *', 'field 1 \\(minute\\)'],
+    ['* * * *', 'expected 5 fields'],
+    ['0 0 * * FUNDAY', 'field 5 \\(day-of-week\\)'],
+    ['0 0 0 * *', 'field 3 \\(day-of-month\\)'],
+    ['0 0 * 13 *', 'field 4 \\(month\\)'],
+    ['0 0 * * 8', 'field 5 \\(day-of-week\\)'],
+    ['0 0 * * MON-', 'field 5 \\(day-of-week\\)'],
+    ['*/0 * * * *', 'field 1 \\(minute\\)'],
+    ['0 0 * * 5-1', 'field 5 \\(day-of-week\\)'],
+    ['@never', 'expected 5 fields'],
+    ['banana', 'expected 5 fields'],
+  ]) {
+    assert.throws(() => validateEnv({ C: { type: 'cron' } }, { C: bad }), new RegExp(`expected a valid cron expression.*${field}`));
+  }
+  assert.throws(() => validateEnv({ C: { type: 'cron', required: true } }, {}), EnvSaafError);
+  // The generated example validates against its own schema, and toJsonSchema
+  // emits a plain string (a faithful pattern is impractical).
+  const example = generateExample({ C: { type: 'cron', required: true } });
+  assert.ok(example.includes('C=0 0 * * *'));
+  assert.doesNotThrow(() => validateEnv({ C: { type: 'cron', required: true } }, parseEnvFile(example)));
+  assert.deepStrictEqual(toJsonSchema({ C: { type: 'cron' } }).properties.C, { type: 'string' });
+  // Arrays of cron expressions coerce each item.
+  assert.deepStrictEqual(
+    validateEnv({ C: { type: 'array', of: 'cron' } }, { C: '0 0 * * *,@daily' }).C,
+    ['0 0 * * *', '@daily'],
+  );
+  assert.throws(() => validateEnv({ C: { type: 'array', of: 'cron' } }, { C: '0 0 * * *,banana' }), /expected a valid cron expression/);
+}
+
 // Issue #40: 'date' type — ISO 8601 dates and datetimes become Date objects.
 // Impossible dates are rejected instead of rolling over to the next month.
 {
@@ -6637,7 +6679,7 @@ assert.deepStrictEqual(
   // valid against the rule — the init -> check loop stays clean. ('file' is
   // excluded: that type checks the path exists on disk, which a placeholder
   // in a fresh repo cannot guarantee.)
-  const scalarTypes = ['string', 'email', 'number', 'int', 'boolean', 'url', 'uuid', 'jwt', 'hex', 'ipv4', 'semver', 'base64', 'port', 'date', 'duration', 'host', 'json'];
+  const scalarTypes = ['string', 'email', 'number', 'int', 'boolean', 'url', 'uuid', 'jwt', 'hex', 'ipv4', 'semver', 'base64', 'port', 'date', 'duration', 'host', 'json', 'cron'];
   for (const of of scalarTypes) {
     const ex = generateExample({ K: { type: 'array', of } });
     const line = ex.split('\n').find((l) => l.startsWith('K='));
