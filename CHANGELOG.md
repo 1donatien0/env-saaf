@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: `scanDir` and `scanDirLocations` throw `env-saaf: cannot read directory at <path>: <reason>` for a root they cannot read (missing, a file, permission denied) instead of returning `[]` or a raw Node error; an unreadable or vanished folder below the root is skipped like a broken link (fixes #553).
+
 - Fixed: `loadEnv` and `loadEnvAsync` validate the base environment when the default `.env` is absent or the file list is empty (fixes #545).
 
 ## 1.9.0 — 2026-11-29
