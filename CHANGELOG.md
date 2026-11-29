@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `cron` type — validates five-field schedule expressions (`minute hour day-of-month month day-of-week`) with `*`, ranges, lists, steps and month/day-of-week names, plus the `@yearly` / `@monthly` / `@weekly` / `@daily` / `@hourly` macros. A bad expression is rejected with an error naming the offending field, so a typo'd schedule fails at boot instead of silently never running. The value is returned unchanged; `generateExample` suggests `0 0 * * *` and `toJsonSchema` emits a plain string (fixes #472).
+
 - Fixed: `check --fix` now also appends schema keys that are missing from `.env.example`, using the same `generateExample` placeholder for the key's rule (secret-named keys get a synthetic placeholder, never a real value). A key both used in code and declared in the schema is fixed once, and a re-run of `check` afterwards passes (fixes #469).
 
 - Tests: `test-validate-fuzz` no longer crashes on `main` — step 5 forces `choices: ['allowed_only']` onto a generated rule, which is an invalid schema since #519 when that rule already carries a `default`. The default is now dropped when the choices are forced, so `npm test` runs through (fixes #541).
