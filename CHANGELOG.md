@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added: `generateExample` annotates `conflictsWith` on both sides of a pair and comments out the later key, so the generated example validates against its own schema instead of emitting both conflicting values (fixes #466, fixes #528).
+
 - Fixed: `print` text output renders `array` rules as delimited `.env` values (commas by default, or the rule's `separator`) instead of JSON arrays, including URL items after password redaction. Dates remain ISO strings, JSON values keep JSON syntax, and `--json` output and whole-array masking are unchanged (fixes #529).
 
 - Added: `init --from-example` now infers `jwt` for JWT-shaped sample values (three base64url segments whose header and payload decode to JSON objects), like it already does for `url` — a truncated or mangled token still infers as `string` (fixes #493).

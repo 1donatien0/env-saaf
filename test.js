@@ -145,6 +145,36 @@ const { loadEnv, validateEnv, validateSchema, EnvSaafError, parseEnvFile, scanCo
   assert.match(example, /# type: string\nCURRENT=/);
 }
 
+// Issues #466 and #528: `generateExample` annotates `conflictsWith` on both
+// sides of a pair and comments out the later key, so the example validates.
+{
+  const schema = {
+    MODE: { type: 'string', choices: ['dev', 'prod'], conflictsWith: ['DEBUG'] },
+    DEBUG: { type: 'boolean' },
+  };
+  const example = generateExample(schema);
+  assert.match(example, /# type: string, one of: dev\|prod; conflicts with DEBUG — set only one of them\nMODE=dev/);
+  assert.match(example, /# type: boolean; conflicts with MODE — uncomment to use instead of MODE\n# DEBUG=true/);
+  assert.doesNotThrow(() => validateEnv(schema, parseEnvFile(example)));
+
+  // Reciprocal pairs behave the same, and a key with no conflict is unchanged.
+  const reciprocalSchema = {
+    A: { type: 'string', conflictsWith: ['B'] },
+    B: { type: 'string', conflictsWith: ['A'] },
+    C: { type: 'string' },
+  };
+  const reciprocal = generateExample(reciprocalSchema);
+  assert.match(reciprocal, /A=your_value_here/);
+  assert.match(reciprocal, /# type: string; conflicts with A — uncomment to use instead of A\n# B=your_value_here/);
+  assert.match(reciprocal, /C=your_value_here/);
+  assert.doesNotThrow(() => validateEnv(reciprocalSchema, parseEnvFile(reciprocal)));
+
+  // The named-but-not-declaring side is annotated too (#466).
+  const named = generateExample({ A: { type: 'string', conflictsWith: ['B'] }, B: { type: 'string' } });
+  assert.match(named, /# type: string; conflicts with B — set only one of them\nA=your_value_here/);
+  assert.match(named, /# type: string; conflicts with A — uncomment to use instead of A\n# B=your_value_here/);
+}
+
 // Issue #322: duration bounds use the value parser without changing numeric bounds.
 {
   const rule = Object.freeze({ type: 'duration', min: '30s', max: '1h30m' });
