@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0 — 2026-11-29
 
 - Added: `cron` type — validates five-field schedule expressions (`minute hour day-of-month month day-of-week`) with `*`, ranges, lists, steps and month/day-of-week names, plus the `@yearly` / `@monthly` / `@weekly` / `@daily` / `@hourly` macros. A bad expression is rejected with an error naming the offending field, so a typo'd schedule fails at boot instead of silently never running. The value is returned unchanged; `generateExample` suggests `0 0 * * *` and `toJsonSchema` emits a plain string (fixes #472).
 
