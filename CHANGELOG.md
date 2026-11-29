@@ -4,6 +4,8 @@
 
 - Fixed: `generateExample` now emits the type's normal synthetic placeholder for secret-named keys (`API_KEY`, `DB_PASSWORD`, …) and `sensitive: true` rules, instead of an empty value that fails a required rule's own schema. A dummy JWT, UUID or URL is not a real secret. An explicit `default` still wins (fixes #527).
 
+- Tests: `print` text output now has a round-trip suite through `parseEnvFile` + `validateEnv` for strings, redacted URLs, dates, JSON, bigints, custom-separator arrays, grouped keys, defaults and masked values (refs #536).
+
 - Added: `generateExample` annotates `conflictsWith` on both sides of a pair and comments out the later key, so the generated example validates against its own schema instead of emitting both conflicting values (fixes #466, fixes #528).
 
 - Fixed: `print` text output renders `array` rules as delimited `.env` values (commas by default, or the rule's `separator`) instead of JSON arrays, including URL items after password redaction. Dates remain ISO strings, JSON values keep JSON syntax, and `--json` output and whole-array masking are unchanged (fixes #529).
