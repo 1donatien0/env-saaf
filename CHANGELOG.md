@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: `print` text output now has a round-trip suite through `parseEnvFile` + `validateEnv` for strings, redacted URLs, dates, JSON, bigints, custom-separator arrays, grouped keys, defaults and masked values (refs #536).
+
 - Added: `generateExample` annotates `conflictsWith` on both sides of a pair and comments out the later key, so the generated example validates against its own schema instead of emitting both conflicting values (fixes #466, fixes #528).
 
 - Fixed: `print` text output renders `array` rules as delimited `.env` values (commas by default, or the rule's `separator`) instead of JSON arrays, including URL items after password redaction. Dates remain ISO strings, JSON values keep JSON syntax, and `--json` output and whole-array masking are unchanged (fixes #529).

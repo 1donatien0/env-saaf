@@ -439,6 +439,110 @@ try {
     assert.strictEqual(text.stdout, 'IDS=9007199254740993,-9007199254740993\nVALUES=a,b,c\n');
   }
 
+  // --- print text output round-trips through parseEnvFile + validateEnv (#536)
+  // Unquoted values containing " #" are out of scope: parseEnvFile treats that
+  // as an inline comment (dotenv behaviour), so such values must be quoted by
+  // the user. This suite does not change the parser.
+  {
+    const envInput = [
+      'NAME=hello world',
+      'DATABASE_URL=postgres://user:supersecret@localhost:5432/mydb',
+      'WHEN=2026-03-01',
+      'CONFIG={"ok":true,"n":1}',
+      'ORDER_ID=9007199254740993',
+      'TAGS=alpha|beta|gamma',
+      'APP_CACHE_NODES=one,two',
+      'SECRET_TOKEN=supersecret',
+      'HIDDEN=alpha,beta',
+      '',
+    ].join('\n');
+    const dir = mkProject({
+      '.env': envInput,
+      'env.schema.js': `module.exports = {
+        NAME: { type: 'string' },
+        DATABASE_URL: { type: 'url' },
+        WHEN: { type: 'date' },
+        CONFIG: { type: 'json' },
+        ORDER_ID: { type: 'bigint' },
+        TAGS: { type: 'array', separator: '|' },
+        APP: { prefix: 'APP_', schema: {
+          CACHE: { prefix: 'CACHE_', schema: {
+            NODES: { type: 'array' },
+          } },
+        } },
+        TITLE: { type: 'string', default: 'from default' },
+        SECRET_TOKEN: { type: 'string', sensitive: true },
+        HIDDEN: { type: 'array', sensitive: true },
+      };\n`,
+    });
+    const textOut = run(['print', dir, '--schema', 'env.schema.js'], dir);
+    assert.strictEqual(textOut.status, 0, textOut.stderr);
+    assert.ok(!textOut.stdout.includes('supersecret'), 'masked print must not leak the secret');
+    assert.match(textOut.stdout, /^DATABASE_URL=postgres:\/\/user:\*\*\*@localhost:5432\/mydb$/m);
+    assert.match(textOut.stdout, /^HIDDEN=\[REDACTED\]$/m);
+    assert.match(textOut.stdout, /^TITLE=from default$/m);
+
+    const schema = require(path.join(dir, 'env.schema.js'));
+    const parsed = parseEnvFile(textOut.stdout);
+    // Masked values stay masked in the parsed file, never as the real value.
+    assert.strictEqual(parsed.SECRET_TOKEN.includes('supersecret'), false);
+    assert.notStrictEqual(parsed.SECRET_TOKEN, 'supersecret');
+    assert.strictEqual(parsed.HIDDEN, '[REDACTED]');
+    assert.ok(!String(parsed.HIDDEN).includes('alpha'));
+
+    const unmaskedSchema = {
+      NAME: schema.NAME,
+      DATABASE_URL: schema.DATABASE_URL,
+      WHEN: schema.WHEN,
+      CONFIG: schema.CONFIG,
+      ORDER_ID: schema.ORDER_ID,
+      TAGS: schema.TAGS,
+      APP: schema.APP,
+      TITLE: schema.TITLE,
+    };
+    const unmaskedInput = [
+      'NAME=hello world',
+      'DATABASE_URL=https://example.com/api',
+      'WHEN=2026-03-01',
+      'CONFIG={"ok":true,"n":1}',
+      'ORDER_ID=9007199254740993',
+      'TAGS=alpha|beta|gamma',
+      'APP_CACHE_NODES=one,two',
+      '',
+    ].join('\n');
+    const unmaskedDir = mkProject({
+      '.env': unmaskedInput,
+      'env.schema.js': 'module.exports = ' + JSON.stringify(unmaskedSchema) + ';\n',
+    });
+    // Recreate the nested schema in JS (JSON.stringify drops nothing here; APP is plain objects)
+    fs.writeFileSync(path.join(unmaskedDir, 'env.schema.js'), `module.exports = {
+      NAME: { type: 'string' },
+      DATABASE_URL: { type: 'url' },
+      WHEN: { type: 'date' },
+      CONFIG: { type: 'json' },
+      ORDER_ID: { type: 'bigint' },
+      TAGS: { type: 'array', separator: '|' },
+      APP: { prefix: 'APP_', schema: {
+        CACHE: { prefix: 'CACHE_', schema: {
+          NODES: { type: 'array' },
+        } },
+      } },
+      TITLE: { type: 'string', default: 'from default' },
+    };\n`);
+    const unmaskedPrint = run(['print', unmaskedDir, '--schema', 'env.schema.js'], unmaskedDir);
+    assert.strictEqual(unmaskedPrint.status, 0, unmaskedPrint.stderr);
+    const unmaskedLoaded = require(path.join(unmaskedDir, 'env.schema.js'));
+    const expected = validateEnv(unmaskedLoaded, parseEnvFile(unmaskedInput));
+    assert.deepStrictEqual(validateEnv(unmaskedLoaded, parseEnvFile(unmaskedPrint.stdout)), expected);
+
+    // A deliberately broken print format fails the round-trip: dates must stay ISO.
+    const broken = unmaskedPrint.stdout.replace('WHEN=2026-03-01T00:00:00.000Z', 'WHEN=not-a-date');
+    assert.throws(
+      () => validateEnv(unmaskedLoaded, parseEnvFile(broken)),
+      /WHEN/,
+    );
+  }
+
   // --- unknown command prints usage and exits 2 -------------------------------
   {
     const dir = mkProject({});
