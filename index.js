@@ -3306,6 +3306,181 @@ function deprecationNotice(option) {
   return reason ? `deprecated: ${reason}` : 'deprecated';
 }
 
+
+/** Try to build a placeholder that matches a simple `pattern`. Returns
+ * `null` when the pattern uses features we do not synthesize (lookarounds,
+ * backreferences, negated classes, …), so the caller can keep today's
+ * generic placeholder plus the #293 comment. Issue #467. */
+function synthesizePattern(source) {
+  if (typeof source !== 'string' || source === '') return null;
+  // Lookarounds, backreferences, named groups, unicode properties: unsupported.
+  if (/\(\?<?[=!]|\\[1-9]|\\k<|\\p\{|\\P\{|\(\?</.test(source)) return null;
+  const s = source;
+  let i = 0;
+
+  const PLUS_STAR_COUNT = 3;
+  const MAX_REPEAT = 64;
+
+  function parseDisjunction() {
+    const first = parseConcat();
+    if (first == null) return null;
+    while (s[i] === '|') {
+      i++;
+      // Consume (and require) the other alternatives so we reject
+      // unsupported syntax in unused branches, but keep the first.
+      if (parseConcat() == null) return null;
+    }
+    return first;
+  }
+
+  function parseConcat() {
+    let out = '';
+    while (i < s.length && s[i] !== '|' && s[i] !== ')') {
+      const piece = parseAtom();
+      if (piece == null) return null;
+      out += piece;
+    }
+    return out;
+  }
+
+  function parseQuantifier(atom) {
+    if (i >= s.length) return atom;
+    const ch = s[i];
+    let min;
+    if (ch === '+') { i++; min = PLUS_STAR_COUNT; }
+    else if (ch === '*') { i++; min = PLUS_STAR_COUNT; }
+    else if (ch === '?') { i++; min = 1; }
+    else if (ch === '{') {
+      const m = s.slice(i).match(/^\{(\d+)(?:,(\d*)?)?\}/);
+      if (!m) return null;
+      i += m[0].length;
+      min = Number(m[1]);
+      if (!Number.isSafeInteger(min) || min < 0) return null;
+    } else {
+      return atom;
+    }
+    if (s[i] === '?' || s[i] === '+') return null; // lazy / possessive
+    if (atom === '' && min > 0) return null;
+    const n = Math.min(Math.max(min, 0), MAX_REPEAT);
+    return atom.repeat(n);
+  }
+
+  function parseAtom() {
+    const ch = s[i];
+    if (ch === undefined) return '';
+    if (ch === '^' || ch === '$') { i++; return parseQuantifier('') === '' ? '' : null; }
+    if (ch === '.') { i++; return parseQuantifier('x'); }
+    if (ch === '[') return parseQuantifier(parseClass());
+    if (ch === '(') return parseQuantifier(parseGroup());
+    if (ch === '\\') return parseQuantifier(parseEscape());
+    if (ch === '|' || ch === ')') return '';
+    if (ch === ']' || ch === '{' || ch === '}') return null;
+    if (ch === '*' || ch === '+' || ch === '?') return null;
+    i++;
+    return parseQuantifier(ch);
+  }
+
+  function parseGroup() {
+    if (s[i] !== '(') return null;
+    i++;
+    if (s.startsWith('?:', i)) i += 2;
+    else if (s[i] === '?') return null;
+    const inner = parseDisjunction();
+    if (inner == null || s[i] !== ')') return null;
+    i++;
+    return inner;
+  }
+
+  function parseEscape() {
+    if (s[i] !== '\\') return null;
+    i++;
+    const ch = s[i];
+    if (ch === undefined) return null;
+    i++;
+    if (ch === 'd') return '0';
+    if (ch === 'w') return 'a';
+    if (ch === 'n') return '\n';
+    if (ch === 'r') return '\r';
+    if (ch === 't') return '\t';
+    if (ch === '0') return '\0';
+    if ('DWsSbBAvG'.includes(ch)) return null;
+    return ch;
+  }
+
+  function parseClass() {
+    if (s[i] !== '[') return null;
+    i++;
+    if (s[i] === '^') return null;
+    let sample = null;
+    if (s[i] === ']' || s[i] === '-') { sample = s[i]; i++; }
+    while (i < s.length && s[i] !== ']') {
+      if (s[i] === '\\') {
+        const esc = parseEscape();
+        if (esc == null) return null;
+        if (sample == null) sample = esc[0] || esc;
+        continue;
+      }
+      if (s[i + 1] === '-' && s[i + 2] && s[i + 2] !== ']') {
+        const start = s[i];
+        const end = s[i + 2];
+        i += 3;
+        if (sample == null) sample = start;
+        if (start > end) return null;
+        continue;
+      }
+      if (sample == null) sample = s[i];
+      i++;
+    }
+    if (s[i] !== ']') return null;
+    i++;
+    return sample;
+  }
+
+  const out = parseDisjunction();
+  if (out == null || i !== s.length) return null;
+  return out;
+}
+
+/** Placeholder that satisfies a simple `pattern`, including minLength /
+ * maxLength when those can be met by repeating the last sample character.
+ * Returns `null` for an unsupported pattern or when the resized value
+ * would no longer match, so `scalarPlaceholder` can take over. */
+function patternPlaceholder(rule, stringGrowth) {
+  const source = rule.pattern;
+  if (typeof source !== 'string' && !(source instanceof RegExp)) return null;
+  let compiled;
+  try {
+    compiled = source instanceof RegExp ? source : new RegExp(source);
+  } catch {
+    return null;
+  }
+  const body = source instanceof RegExp ? source.source : source;
+  let value = synthesizePattern(body);
+  if (value == null) return null;
+  const type = rule.type === undefined ? 'string' : rule.type;
+  const originalLength = value.length;
+  if (STRING_TYPES.has(type) && (rule.minLength !== undefined || rule.maxLength !== undefined)) {
+    const { minLength, maxLength } = rule;
+    if ([minLength, maxLength].every(bound => bound === undefined || (Number.isInteger(bound) && bound >= 0))) {
+      const limit = Math.min(MAX_STRING_EXAMPLE_LENGTH, value.length + stringGrowth.remaining);
+      const min = minLength ?? 0;
+      const max = Math.min(maxLength ?? Infinity, limit);
+      if (min <= max) {
+        const length = Math.min(max, Math.max(min, value.length));
+        if (length !== value.length) {
+          const pad = value.slice(-1) || 'x';
+          value = value.slice(0, length).padEnd(length, pad);
+        }
+      }
+    }
+  }
+  compiled.lastIndex = 0;
+  if (!compiled.test(value)) return null;
+  compiled.lastIndex = 0;
+  stringGrowth.remaining -= Math.max(0, value.length - originalLength);
+  return value;
+}
+
 /** Generate .env.example text from a schema. Values are placeholders/defaults only — never real secrets. */
 function generateExample(schema) {
   // Issue #457: the same up-front check as validateSchema and toJsonSchema, so
@@ -3392,7 +3567,10 @@ function generateExample(schema) {
       : rule.type === 'array'
         ? arrayPlaceholder(rule)
       : Array.isArray(rule.choices) && rule.choices.length ? rule.choices[0]
-      : scalarPlaceholder(rule, stringGrowth);
+      // Issue #467: a simple `pattern` gets a value that itself matches,
+      // so the generated example passes `check`. Unsupported patterns keep
+      // the generic placeholder (and the #293 comment annotation).
+      : patternPlaceholder(rule, stringGrowth) ?? scalarPlaceholder(rule, stringGrowth);
       if (livePartner) return [comment, `# ${key}=${exampleNumber(placeholder, rule.type)}`];
       liveKeys.add(key);
       return [comment, `${key}=${exampleNumber(placeholder, rule.type)}`];
