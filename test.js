@@ -383,7 +383,8 @@ const { loadEnv, validateEnv, validateSchema, EnvSaafError, parseEnvFile, scanCo
     TS: { ...rule, default: ['4h', '3h'] }, SECRET_LIST: { ...rule, sensitive: true },
   }));
   assert.strictEqual(precedence.TS, '4h,3h');
-  assert.strictEqual(precedence.SECRET_LIST, '');
+  // Issue #527: a sensitive array key now gets the type's synthetic placeholder.
+  assert.strictEqual(precedence.SECRET_LIST, '2h,2h,2h');
 }
 
 // Issue #341: duration bounds name their units; other numeric messages stay the same.
@@ -1079,12 +1080,13 @@ assert.deepStrictEqual(maskSecrets({ KEY: '' }), { KEY: '' });
 // v1.0.0: generateExample — placeholders/defaults only, never a real secret
 const ex = generateExample({ PORT: { type: 'port', required: true }, API_KEY: { type: 'string', required: true } });
 assert.ok(ex.includes('PORT=3000'));
-assert.ok(ex.includes('API_KEY=\n'));
+assert.ok(ex.includes('API_KEY=your_value_here'));
 assert.ok(!ex.includes('sk_live'));
 
-// Issue #56: secret-looking keys get an empty placeholder in the generated example.
+// Issue #527 (updates #56): secret-looking keys get the type's synthetic
+// placeholder, not an empty value. An explicit default still wins.
 {
-  const { generateExample } = require('./index');
+  const { generateExample, parseEnvFile, validateEnv } = require('./index');
   const ex2 = generateExample({
     API_KEY: { type: 'string', required: true },
     DB_PASSWORD: { type: 'string' },
@@ -1092,13 +1094,50 @@ assert.ok(!ex.includes('sk_live'));
     PORT: { type: 'port' },
     TOKEN_WITH_DEFAULT: { type: 'string', default: 'abc' },
   });
-  assert.ok(ex2.includes('API_KEY=\n'));
-  assert.ok(ex2.includes('DB_PASSWORD=\n'));
-  // 'KEY' inside another word does not count as a secret-looking key.
+  assert.ok(ex2.includes('API_KEY=your_value_here'));
+  assert.ok(ex2.includes('DB_PASSWORD=your_value_here'));
+  // 'KEY' inside another word is unchanged and still gets the string placeholder.
   assert.ok(ex2.includes('MONKEY=your_value_here'));
   assert.ok(ex2.includes('PORT=3000'));
-  // An explicit default wins over the secret rule.
+  // An explicit default wins over the synthetic placeholder.
   assert.ok(ex2.includes('TOKEN_WITH_DEFAULT=abc'));
+  assert.doesNotThrow(() => validateEnv({
+    API_KEY: { type: 'string', required: true },
+    DB_PASSWORD: { type: 'string' },
+    MONKEY: { type: 'string' },
+    PORT: { type: 'port' },
+    TOKEN_WITH_DEFAULT: { type: 'string', default: 'abc' },
+  }, parseEnvFile(ex2)));
+}
+
+// Issue #527: secret-named and sensitive keys emit a valid synthetic placeholder.
+{
+  const { generateExample, parseEnvFile, validateEnv } = require('./index');
+  const cases = {
+    AUTH_TOKEN: { type: 'jwt', required: true },
+    API_KEY: { type: 'string', required: true },
+    SESSION_UUID: { type: 'uuid', required: true },
+    WEBHOOK_URL: { type: 'url', required: true },
+    ADMIN_EMAIL: { type: 'email', required: true },
+    SECRET_PORT: { type: 'port', required: true },
+    TOKEN_TTL: { type: 'duration', required: true },
+    API_SECRET: { type: 'hex', required: true },
+    DB_PASSWORD: { type: 'base64', required: true },
+    MY_TOKEN: { type: 'string', sensitive: true, required: true },
+  };
+  const text = generateExample(cases);
+  assert.doesNotThrow(() => validateEnv(cases, parseEnvFile(text)));
+  assert.match(text, /^AUTH_TOKEN=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/m);
+  assert.match(text, /^API_KEY=your_value_here$/m);
+  assert.match(text, /^SESSION_UUID=550e8400-e29b-41d4-a716-446655440000$/m);
+  assert.match(text, /^ADMIN_EMAIL=user@example.com$/m);
+  assert.match(text, /^SECRET_PORT=3000$/m);
+  assert.match(text, /^TOKEN_TTL=15m$/m);
+  assert.match(text, /^API_SECRET=deadbeef$/m);
+  assert.match(text, /^DB_PASSWORD=aGVsbG8=$/m);
+  assert.match(text, /^MY_TOKEN=your_value_here$/m);
+  // An explicit default still wins for a secret-named key.
+  assert.match(generateExample({ API_KEY: { type: 'string', default: 'abc' } }), /^API_KEY=abc$/m);
 }
 
 // Issue #206: generateExample annotates aliases and requiredIf in comments.
@@ -4389,14 +4428,14 @@ assert.deepStrictEqual(
     { SESSION_ID: 'se***42', LICENSE_KEY: 'li***66' },
   );
 
-  // 9. generateExample leaves sensitive keys empty (unless default is set),
-  // while non-sensitive innocuously-named keys keep their placeholder.
+  // 9. generateExample now uses the type's synthetic placeholder for sensitive
+  // keys too (issue #527); an explicit default still wins.
   const exSens = generateExample({
     SESSION_ID: { type: 'string', required: true, sensitive: true },
     PLAIN_ID: { type: 'string', required: true },
     SENS_DEFAULT: { type: 'string', sensitive: true, default: 'dev-placeholder' },
   });
-  assert.match(exSens, /^SESSION_ID=$/m);
+  assert.match(exSens, /^SESSION_ID=your_value_here$/m);
   assert.match(exSens, /^PLAIN_ID=your_value_here$/m);
   assert.match(exSens, /^SENS_DEFAULT=dev-placeholder$/m);
 
@@ -5009,7 +5048,7 @@ assert.deepStrictEqual(
   // Issue #223: port items get port examples (previously the invalid 'a;b;c').
   assert.match(exArr, /^PORTS=3000;8080;5432$/m);
   assert.match(exArr, /^DEFAULTS=80;443$/m);
-  assert.match(exArr, /^SECRET_LIST=$/m);
+  assert.match(exArr, /^SECRET_LIST=a,b,c$/m);
 }
 // Issue #205: aliases must not populate multiple declared keys.
 {
@@ -6589,8 +6628,8 @@ assert.deepStrictEqual(
   assert.ok(generateExample({ NS: { type: 'array', of: 'int', separator: ';' } }).includes('NS=1;2;3'));
   // An explicit default still wins over the generated placeholder.
   assert.ok(generateExample({ NS: { type: 'array', of: 'int', default: [7, 8] } }).includes('NS=7,8'));
-  // A secret-looking key still gets an empty placeholder, array or not.
-  assert.ok(generateExample({ API_KEY_LIST: { type: 'array', of: 'string' } }).includes('API_KEY_LIST=\n'));
+  // Issue #527: a secret-looking array key also gets typed placeholders.
+  assert.ok(generateExample({ API_KEY_LIST: { type: 'array', of: 'string' } }).includes('API_KEY_LIST=a,b,c'));
   // The array comment names the item type so the generated file documents it.
   assert.ok(exInt.includes('# type: array, items: int'), exInt);
 
@@ -6685,7 +6724,8 @@ assert.deepStrictEqual(
     SESSION: { sensitive: true, choices: ['alpha', 'beta'] },
     TOKEN: { choices: ['alpha', 'beta'], default: 'beta' },
   });
-  for (const line of ['MODE=beta', 'API_KEY=', 'SESSION=', 'TOKEN=beta']) {
+  // Issue #527: secret-named and sensitive keys now use the first choice too.
+  for (const line of ['MODE=beta', 'API_KEY=alpha', 'SESSION=alpha', 'TOKEN=beta']) {
     assert.ok(priority.includes(line + '\n'), priority);
   }
 }
@@ -6760,7 +6800,8 @@ assert.deepStrictEqual(
     API_TOKEN: { type: 'int', min: 100 },
     SESSION: { type: 'duration', min: 100, sensitive: true },
   }));
-  assert.deepStrictEqual(priority, { DEFAULT: '150', CHOICE: '200', API_TOKEN: '', SESSION: '' });
+  // Issue #527: secret-named / sensitive keys now get in-bound placeholders too.
+  assert.deepStrictEqual(priority, { DEFAULT: '150', CHOICE: '200', API_TOKEN: '100', SESSION: '15m' });
 
   for (const type of ['number', 'int', 'port', 'duration']) {
     for (const bound of ['min', 'max']) {
@@ -6944,13 +6985,18 @@ assert.deepStrictEqual(
     TOKEN: { minLength: 3, default: 'abc' },
   };
   const generated = parseEnvFile(generateExample(schema));
-  assert.strictEqual(generated.API_KEY, '');
-  assert.strictEqual(generated.SESSION, '');
-  const result = validateEnv(schema, generated);
-  assert.strictEqual(result.APP.NAME.length, 3);
-  assert.strictEqual(result.DEFAULTED, 'é🙂');
-  assert.strictEqual(result.CHOSEN, '🙂');
-  assert.strictEqual(result.TOKEN, 'abc');
+  // Issue #527: secret-named / sensitive keys now get authored or synthesized placeholders.
+  assert.strictEqual(generated.API_KEY, 'not printed');
+  assert.strictEqual(generated.SESSION, 'your_value_herexxxxx');
+  // A short authored choice on a secret-named key is not length-adjusted, so
+  // it is still emitted and fails the same minLength check as a non-secret key.
+  const result = validateEnv(schema, generated, { throwOnError: false });
+  assert.strictEqual(result.env.APP.NAME.length, 3);
+  assert.strictEqual(result.env.DEFAULTED, 'é🙂');
+  assert.strictEqual(result.env.CHOSEN, '🙂');
+  assert.strictEqual(result.env.TOKEN, 'abc');
+  assert.strictEqual(result.env.SESSION, 'your_value_herexxxxx');
+  assert.deepStrictEqual(result.errors.map(e => e.split(':')[0]), ['API_KEY']);
 
   const tooLong = { FIRST: { maxLength: 1, choices: ['🙂', 'x'] }, DEFAULTED: { maxLength: 1, default: '🙂' } };
   const authored = parseEnvFile(generateExample(tooLong));
